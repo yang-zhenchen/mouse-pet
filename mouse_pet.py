@@ -29,16 +29,20 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import datetime as dt
+import hmac
 import json
 import logging
 import math
 import os
+import queue
 import random
+import secrets
 import subprocess
 import sys
 import threading
 import time
 from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
 import tkinter.font as tkfont
 from pathlib import Path
@@ -52,7 +56,7 @@ if FROZEN:  # PyInstaller 打包后，数据要放在 exe 旁边
 else:
     BASE_DIR = Path(__file__).resolve().parent
     APP_PATH = Path(__file__).resolve()
-__version__ = "2.1"
+__version__ = "2.3"
 
 
 def _assets_dir() -> Path:
@@ -87,6 +91,8 @@ DATA_DIR = _pick_data_dir()
 STATS_FILE = DATA_DIR / "stats.json"
 CONFIG_FILE = DATA_DIR / "config.json"
 LOG_FILE = DATA_DIR / "mousepet.log"
+TASK_NOTIFY_FILE = DATA_DIR / "task_notify.json"
+NOTIFY_MAX_BODY = 8 * 1024
 
 logging.basicConfig(
     filename=str(LOG_FILE),
@@ -113,6 +119,8 @@ WM_SYSKEYDOWN = 0x0104
 WM_SYSKEYUP = 0x0105
 WM_QUIT = 0x0012
 MAX_JUMP = 3200.0  # 单次跳变超过这个像素数（分辨率切换/唤醒）就不计入
+FS_POLL = 0.35         # 全屏检测间隔（秒）
+FS_SHOW_POLLS = 2      # 退出全屏后连续确认几次才现身，避开切换时的闪回
 
 LRESULT = ctypes.c_ssize_t
 HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wt.WPARAM, wt.LPARAM)
@@ -183,6 +191,142 @@ def is_elevated() -> bool:
     """当前进程是否以管理员身份运行（决定了能不能看到管理员窗口里的鼠标）。"""
     try:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+# --------------------------------------------------------------------------- #
+# 全屏检测：有全屏程序（游戏 / 全屏视频 / 演示）时桌宠应该躲起来
+# --------------------------------------------------------------------------- #
+GA_ROOT = 2
+MONITOR_DEFAULTTONEAREST = 2
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
+QUNS_BUSY = 2
+QUNS_D3D_FULLSCREEN = 3
+# 桌面 / 任务栏这类窗口铺满屏幕也不算「在用全屏程序」
+SHELL_CLASSES = {
+    "progman", "workerw", "shell_traywnd", "shell_secondarytraywnd",
+    "traynotifywnd", "syslistview32",
+}
+
+_u32 = ctypes.windll.user32
+_dwmapi = ctypes.windll.dwmapi
+_shell32 = ctypes.windll.shell32
+_u32.GetForegroundWindow.restype = wt.HWND
+_u32.GetAncestor.restype = wt.HWND
+_u32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+_u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+_u32.GetWindowThreadProcessId.restype = wt.DWORD
+_u32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+_u32.IsIconic.argtypes = [wt.HWND]
+_u32.IsWindowVisible.argtypes = [wt.HWND]
+_u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+_u32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+_u32.MonitorFromWindow.restype = wt.HANDLE
+_u32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+_dwmapi.DwmGetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD]
+_shell32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("rcMonitor", wt.RECT),
+        ("rcWork", wt.RECT),
+        ("dwFlags", wt.DWORD),
+    ]
+
+
+def _visible_rect(hwnd: int):
+    """窗口的实际可见边界。Win10+ 的 GetWindowRect 含看不到的 8px 描边，
+    最大化窗口会因此「看起来」盖满整块屏，所以优先用 DWM 的扩展边框。"""
+    rect = wt.RECT()
+    try:
+        hr = _dwmapi.DwmGetWindowAttribute(
+            hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(rect), ctypes.sizeof(rect)
+        )
+        if hr == 0 and rect.right > rect.left and rect.bottom > rect.top:
+            return rect
+    except Exception:
+        pass
+    rect = wt.RECT()
+    try:
+        if _u32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return rect
+    except Exception:
+        pass
+    return None
+
+
+def _covers_monitor(hwnd: int) -> bool:
+    rect = _visible_rect(hwnd)
+    if rect is None:
+        return False
+    try:
+        mon = _u32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not mon or not _u32.GetMonitorInfoW(mon, ctypes.byref(info)):
+            return False
+    except Exception:
+        return False
+    m = info.rcMonitor
+    tol = 2  # 边框/圆角带来的 1~2px 误差
+    return (
+        rect.left <= m.left + tol and rect.top <= m.top + tol
+        and rect.right >= m.right - tol and rect.bottom >= m.bottom - tol
+    )
+
+
+def _monitor_of(hwnd: int):
+    try:
+        return _u32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+    except Exception:
+        return None
+
+
+def _os_says_fullscreen() -> bool:
+    """Windows 自己判断「有全屏程序在跑」的结论（系统压掉通知用的就是它）。"""
+    try:
+        state = ctypes.c_int(0)
+        hr = _shell32.SHQueryUserNotificationState(ctypes.byref(state))
+        if hr == 0 and state.value in (QUNS_BUSY, QUNS_D3D_FULLSCREEN):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def is_fullscreen_app(near_hwnd: int | None = None) -> bool:
+    """当前是不是在用全屏程序（真全屏、无边框全屏、全屏视频都算）。
+
+    near_hwnd 给了就只认同一块显示器上的全屏窗口——主屏干活、副屏放全屏视频时，
+    主屏的桌宠不该跟着消失。
+    """
+    try:
+        hwnd = _u32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        root = _u32.GetAncestor(hwnd, GA_ROOT) or hwnd
+        pid = wt.DWORD(0)
+        _u32.GetWindowThreadProcessId(root, ctypes.byref(pid))
+        if pid.value == os.getpid():
+            return False  # 自己的窗口、右键菜单、透明度面板
+        if _os_says_fullscreen():
+            return True
+        if _u32.IsIconic(root) or not _u32.IsWindowVisible(root):
+            return False
+        buf = ctypes.create_unicode_buffer(128)
+        _u32.GetClassNameW(root, buf, 128)
+        if buf.value.lower() in SHELL_CLASSES:
+            return False
+        if not _covers_monitor(root):
+            return False
+        if near_hwnd is not None:
+            mine, theirs = _monitor_of(near_hwnd), _monitor_of(root)
+            if mine and theirs and mine != theirs:
+                return False
+        return True
     except Exception:
         return False
 
@@ -850,6 +994,80 @@ def fmt_stats(left: int, right: int, wheel: int) -> str:
     return f"左 {left:,}  ·  滚 {notches:,}  ·  右 {right:,}"
 
 
+def _one_line(value, limit: int) -> str:
+    if value is None:
+        return ""
+    return " ".join(str(value).split())[:limit]
+
+
+def _round_points(x1: float, y1: float, x2: float, y2: float, r: float):
+    """给 Canvas 的 smooth polygon 用，近似圆角矩形。"""
+    return [
+        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+        x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+        x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+    ]
+
+
+class _TaskNotifyHandler(BaseHTTPRequestHandler):
+    """只服务本机任务完成事件；真正的 Tk 绘制交给主线程的队列。"""
+
+    server_version = "MousePetNotify/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _reply(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/ping":
+            self._reply(200, {"ok": True, "app": APP_NAME, "version": __version__})
+        else:
+            self._reply(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self):
+        if self.path != "/notify":
+            self._reply(404, {"ok": False, "error": "not found"})
+            return
+        owner = getattr(self.server, "owner", None)
+        if owner is None:
+            self._reply(503, {"ok": False, "error": "not ready"})
+            return
+        token = self.headers.get("X-MousePet-Token") or ""
+        if not hmac.compare_digest(str(token), str(owner.notify_token or "")):
+            self._reply(403, {"ok": False, "error": "bad token"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 2 or length > NOTIFY_MAX_BODY:
+            self._reply(413, {"ok": False, "error": "bad length"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._reply(400, {"ok": False, "error": "bad json"})
+            return
+        if not isinstance(payload, dict):
+            self._reply(400, {"ok": False, "error": "bad payload"})
+            return
+        kind = payload.get("kind")
+        if kind not in ("done", "error"):
+            kind = "done"
+        title = _one_line(payload.get("title"), 42) or "任务完成"
+        detail = _one_line(payload.get("detail"), 64)
+        owner._notify_queue.put_nowait({"title": title, "detail": detail, "kind": kind})
+        log.info("task notify received: %s", title)
+        self._reply(200, {"ok": True})
+
+
 VK_NAMES = {
     0x08: "退格", 0x09: "Tab", 0x0D: "回车", 0x10: "Shift", 0x11: "Ctrl",
     0x12: "Alt", 0x13: "Pause", 0x14: "Caps", 0x1B: "Esc", 0x20: "空格",
@@ -901,6 +1119,7 @@ class MousePet:
 
         self.compact = bool(self.cfg.get("compact", False))
         self.topmost = bool(self.cfg.get("topmost", True))
+        self.hide_fullscreen = bool(self.cfg.get("hide_fullscreen", True))
         self.animal = str(self.cfg.get("animal", DEFAULT_ANIMAL))
         if self.animal not in ANIMAL_KEYS:
             self.animal = DEFAULT_ANIMAL
@@ -936,6 +1155,23 @@ class MousePet:
         self._pulse_cd = {}
         self._hover_since = 0.0
         self._last_snap = {}
+        self._fs_hidden = False       # 是否因为全屏程序而藏起来了
+        self._fs_next_check = 0.0
+        self._fs_exit_polls = 0
+        self._fs_aux = []
+
+        # 任务完成提醒（默认关，开关打开后才监听本机端口）
+        self.task_notify = bool(self.cfg.get("task_notify", False))
+        self._notify_srv = None
+        self._notify_thread = None
+        self.notify_token = ""
+        self._notify_queue = queue.Queue()
+        self._notify_expr = "cheer"
+        self._notify_expr_until = 0.0
+        self._note_win = None
+        self._note_after = None
+        self._note_size = (0, 0)
+        self._note_tail = "down"
 
         root.title(APP_NAME)
         root.overrideredirect(True)
@@ -969,6 +1205,8 @@ class MousePet:
         self.f_tiny = tkfont.Font(root=root, family="Microsoft YaHei UI", size=8)
         self.f_panel = tkfont.Font(root=root, family="Microsoft YaHei UI", size=8, weight="bold")
         self.f_keys = tkfont.Font(root=root, family="Microsoft YaHei UI", size=8, weight="bold")
+        self.f_note = tkfont.Font(root=root, family="Microsoft YaHei UI", size=9, weight="bold")
+        self.f_note_sub = tkfont.Font(root=root, family="Microsoft YaHei UI", size=8)
 
         self._skin = self._load_skin()
         self.w_log, self.h_log = self._layout_sizes()
@@ -990,6 +1228,8 @@ class MousePet:
 
         self.var_top = tk.BooleanVar(value=self.topmost)
         self.var_compact = tk.BooleanVar(value=self.compact)
+        self.var_hide_fs = tk.BooleanVar(value=self.hide_fullscreen)
+        self.var_task_notify = tk.BooleanVar(value=self.task_notify)
         self.var_startup = tk.BooleanVar(value=startup_enabled())
         self.var_admin_start = tk.BooleanVar(value=task_installed())
         self.var_animal = tk.StringVar(value=self.animal)
@@ -1001,6 +1241,20 @@ class MousePet:
             self.cfg["pose"] = ""
         self.var_pose = tk.StringVar(value=self._pinned)
         self.var_opacity = tk.IntVar(value=int(round(self.opacity * 100)))
+
+        if self.task_notify and not self._start_notify_server():
+            self.task_notify = False
+            self.var_task_notify.set(False)
+            self.cfg["task_notify"] = False
+            log.warning("task notify disabled: listener failed to start")
+        elif not self.task_notify:
+            # 上次异常退出可能留下了指向旧端口的文件
+            try:
+                TASK_NOTIFY_FILE.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                log.exception("failed to remove stale notify file")
         self._build_menu()
 
         for cv in (self.canvas, self.card_canvas):
@@ -1182,6 +1436,8 @@ class MousePet:
         return "idle"
 
     def _current_expr(self, now: float) -> str:
+        if now < self._notify_expr_until:
+            return self._notify_expr
         if self._pinned:
             return self._pinned
         if self._expr != "normal":
@@ -1194,6 +1450,7 @@ class MousePet:
 
     def set_compact(self, value: bool) -> None:
         self.compact = bool(value)
+        self._hide_bubble()
         self.var_compact.set(self.compact)
         self.cfg["compact"] = self.compact
         self._skin = self._load_skin()
@@ -1742,6 +1999,16 @@ class MousePet:
         if self._closing:
             return
         now = time.monotonic()
+        self._poll_fullscreen(now)
+        self._drain_notifications()
+        if self._fs_hidden:
+            # 藏起来的时候不画，只保证数据照常落盘
+            self._last_tick = now
+            if now >= self._next_flush:
+                self.flush()
+                self._next_flush = now + 5.0
+            self.root.after(50, self.tick)
+            return
         snap, recent, click_ts, archived = self.tracker.snapshot()
 
         if archived:
@@ -1793,12 +2060,331 @@ class MousePet:
 
         self.root.after(50, self.tick)
 
+    # -- 任务完成提醒 ------------------------------------------------------ #
+    def _start_notify_server(self) -> bool:
+        if self._notify_srv is not None:
+            return True
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), _TaskNotifyHandler)
+        except OSError:
+            log.exception("failed to bind task notify listener")
+            return False
+        srv.daemon_threads = True
+        srv.owner = self
+        self.notify_token = secrets.token_urlsafe(18)
+        self._notify_srv = srv
+        thread = threading.Thread(
+            target=srv.serve_forever,
+            kwargs={"poll_interval": 0.1},
+            name="MousePetNotify",
+            daemon=True,
+        )
+        self._notify_thread = thread
+        thread.start()
+        port = int(srv.server_address[1])
+        payload = {
+            "version": 1,
+            "app": APP_NAME,
+            "pid": os.getpid(),
+            "port": port,
+            "token": self.notify_token,
+        }
+        tmp = TASK_NOTIFY_FILE.with_suffix(".json.tmp")
+        try:
+            TASK_NOTIFY_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with tmp.open("w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=1)
+            os.replace(tmp, TASK_NOTIFY_FILE)
+        except OSError:
+            log.exception("failed to write task notify endpoint file")
+            self._stop_notify_server()
+            return False
+        log.info("task notify listening on 127.0.0.1:%s", port)
+        return True
+
+    def _stop_notify_server(self) -> None:
+        srv, self._notify_srv = self._notify_srv, None
+        self._notify_thread = None
+        self.notify_token = ""
+        if srv is not None:
+            try:
+                srv.shutdown()
+            except Exception:
+                log.exception("failed to stop task notify listener")
+            try:
+                srv.server_close()
+            except Exception:
+                log.exception("failed to close task notify listener")
+        try:
+            TASK_NOTIFY_FILE.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            log.exception("failed to remove task notify endpoint file")
+        while True:
+            try:
+                self._notify_queue.get_nowait()
+            except queue.Empty:
+                break
+        log.info("task notify listening stopped")
+
+    def _toggle_task_notify(self) -> None:
+        want = bool(self.var_task_notify.get())
+        if want:
+            if not self._start_notify_server():
+                self.task_notify = False
+                self.var_task_notify.set(False)
+                self.cfg["task_notify"] = False
+                self.save_position()
+                messagebox.showerror(
+                    APP_NAME,
+                    "任务完成提醒启动失败，端口可能被占用。\n详见 data/mousepet.log",
+                    parent=self.root,
+                )
+                return
+        else:
+            self._stop_notify_server()
+            self._hide_bubble()
+        self.task_notify = want
+        self.cfg["task_notify"] = want
+        self.save_position()
+        self.root.after(10, self._rebuild_menu)
+
+    def _test_notify(self) -> None:
+        if not self.task_notify:
+            return
+        self._notify_queue.put_nowait({
+            "title": "测试提醒",
+            "detail": "任务完成时会显示这个气泡",
+            "kind": "done",
+        })
+
+    def _drain_notifications(self) -> None:
+        while True:
+            try:
+                item = self._notify_queue.get_nowait()
+            except queue.Empty:
+                return
+            if self._closing or self._fs_hidden:
+                log.info("task notify dropped while hidden")
+                continue
+            self._show_notification(item)
+
+    def _show_notification(self, item: dict) -> None:
+        self._notify_expr = "pout" if item.get("kind") == "error" else "cheer"
+        self._notify_expr_until = time.monotonic() + 3.0
+        self._show_bubble(item)
+        self._front_on_top()
+
+    def _clip_note_text(self, font, text: str, max_px: int) -> str:
+        if font.measure(text) <= max_px:
+            return text
+        out = ""
+        suffix = "…"
+        for ch in text:
+            if font.measure(out + ch + suffix) > max_px:
+                break
+            out += ch
+        return (out or text[:1]) + suffix
+
+    def _show_bubble(self, item: dict) -> None:
+        self._hide_bubble()
+        if self._closing or self._fs_hidden:
+            return
+        kind = item.get("kind")
+        title = item.get("title") or "任务完成"
+        detail = item.get("detail") or ""
+        mark = "⚠ " if kind == "error" else "✓ "
+        max_text = int(300 * self.s)
+        title = self._clip_note_text(self.f_note, mark + title, max_text)
+        detail = self._clip_note_text(self.f_note_sub, detail, max_text) if detail else ""
+        text_w = self.f_note.measure(title)
+        if detail:
+            text_w = max(text_w, self.f_note_sub.measure(detail))
+        bw = max(int(148 * self.s), min(int(340 * self.s), text_w + int(28 * self.s)))
+        body_h = int((58 if detail else 42) * self.s)
+        radius = max(6, int(12 * self.s))
+        tail_w = max(12, int(16 * self.s))
+        tail_h = max(8, int(10 * self.s))
+        gap = int(8 * self.s)
+        tail = "down" if self.y - (body_h + tail_h + gap) >= 4 else "up"
+        total_h = body_h + tail_h
+        body_top = 1 if tail == "down" else tail_h
+        body_bottom = body_top + body_h - 1
+        border = "#ffffff"
+        border_w = max(1, int(round(1.2 * self.s)))
+        try:
+            win = tk.Toplevel(self.root)
+            win.overrideredirect(True)
+            win.configure(bg=KEY_COLOR)
+            try:
+                win.attributes("-transparentcolor", KEY_COLOR)
+            except tk.TclError:
+                pass
+            win.attributes("-topmost", True)
+            canvas = tk.Canvas(
+                win, width=bw, height=total_h,
+                bg=KEY_COLOR, highlightthickness=0, bd=0,
+            )
+            canvas.pack()
+            canvas.create_polygon(
+                _round_points(1, body_top, bw - 1, body_bottom, radius),
+                smooth=True, splinesteps=20,
+                fill="#1b1b29", outline=border, width=border_w,
+            )
+            # 尾巴：先填色盖住圆角框那一小段边，再只画两条斜边，接缝才干净
+            cx = bw / 2
+            if tail == "down":
+                jy, tipy = body_bottom - 1, total_h - 1
+            else:
+                jy, tipy = body_top + 1, 1
+            canvas.create_polygon(
+                cx - tail_w / 2, jy, cx + tail_w / 2, jy, cx, tipy,
+                fill="#1b1b29", outline="",
+            )
+            canvas.create_line(cx - tail_w / 2, jy, cx, tipy, fill=border, width=border_w)
+            canvas.create_line(cx + tail_w / 2, jy, cx, tipy, fill=border, width=border_w)
+            ty = body_top + body_h / 2
+            if detail:
+                canvas.create_text(cx, ty - int(9 * self.s), text=title,
+                                   fill=COL_TEXT, font=self.f_note)
+                canvas.create_text(cx, ty + int(10 * self.s), text=detail,
+                                   fill="#9aa3c7", font=self.f_note_sub)
+            else:
+                canvas.create_text(cx, ty, text=title,
+                                   fill=COL_TEXT, font=self.f_note)
+            self._note_win = win
+            self._note_tail = tail
+            self._note_size = (bw, total_h)
+            self._place_bubble()
+            win.lift()
+            self._note_after = self.root.after(5000, self._hide_bubble)
+            log.info("task notify bubble shown: %s", title)
+        except tk.TclError:
+            self._hide_bubble()
+            log.exception("failed to show task notify bubble")
+
+    def _place_bubble(self) -> None:
+        win = self._note_win
+        if win is None:
+            return
+        bw, bh = self._note_size
+        try:
+            if not win.winfo_exists():
+                return
+            gap = int(8 * self.s)
+            bx = self.x + (self.w_px - bw) // 2
+            if self._note_tail == "down":
+                by = self.y - bh - gap
+            else:
+                by = self.y + self.h_px + gap
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            bx = max(4, min(bx, sw - bw - 4))
+            by = max(4, min(by, sh - bh - 4))
+            win.geometry(f"{bw}x{bh}+{bx}+{by}")
+        except tk.TclError:
+            pass
+
+    def _hide_bubble(self) -> None:
+        if self._note_after is not None:
+            try:
+                self.root.after_cancel(self._note_after)
+            except tk.TclError:
+                pass
+            self._note_after = None
+        win, self._note_win = self._note_win, None
+        if win is not None:
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+
+    # -- 全屏自动隐藏 ------------------------------------------------------ #
+    def _own_hwnd(self):
+        """桌宠所在窗口的 HWND，用来判断它在哪块屏上。"""
+        try:
+            return self.root.winfo_id()
+        except tk.TclError:
+            return None
+
+    def _poll_fullscreen(self, now: float) -> None:
+        if not self.hide_fullscreen:
+            if self._fs_hidden:
+                self._show_from_fullscreen()
+            return
+        if now < self._fs_next_check:
+            return
+        self._fs_next_check = now + FS_POLL
+        if is_fullscreen_app(self._own_hwnd()):
+            self._fs_exit_polls = 0
+            if not self._fs_hidden:
+                self._hide_for_fullscreen()
+        elif self._fs_hidden:
+            # 退出全屏后连续确认几次再出来，避开切窗口/加载画面那一下
+            self._fs_exit_polls += 1
+            if self._fs_exit_polls >= FS_SHOW_POLLS:
+                self._show_from_fullscreen()
+
+    def _aux_windows(self):
+        """透明度面板 / 最近 7 天这类副窗口，全屏时一起藏。"""
+        out = []
+        for win in (self._opacity_win, self._hist_win):
+            if win is None:
+                continue
+            try:
+                if win.winfo_exists() and win.winfo_ismapped():
+                    out.append(win)
+            except tk.TclError:
+                pass
+        return out
+
+    def _hide_for_fullscreen(self) -> None:
+        self._fs_hidden = True
+        self._fs_exit_polls = 0
+        self._drag = None
+        self._hide_bubble()
+        self._fs_aux = self._aux_windows()
+        try:
+            for win in self._fs_aux:
+                win.withdraw()
+            self.front.withdraw()
+            self.root.withdraw()
+        except tk.TclError:
+            pass
+        log.info("fullscreen app detected, hiding")
+
+    def _show_from_fullscreen(self) -> None:
+        self._fs_hidden = False
+        self._fs_exit_polls = 0
+        self._hover_since = 0.0
+        self._last_tick = time.monotonic()
+        try:
+            self.root.deiconify()
+            self.front.deiconify()
+            self.root.attributes("-topmost", self.topmost)
+            self.front.attributes("-topmost", self.topmost)
+            try:
+                self.root.attributes("-alpha", self.opacity)
+            except tk.TclError:
+                pass
+            for win in self._fs_aux:
+                win.deiconify()
+                win.attributes("-topmost", True)
+            self._apply_geometry()
+        except tk.TclError:
+            pass
+        self._fs_aux = []
+        self._raise()
+        log.info("fullscreen ended, showing again")
+
     def _raise(self) -> None:
-        if self._closing:
+        if self._closing or self._fs_hidden:
             return
         try:
             self.root.lift()
             self.front.lift()
+            if self._note_win is not None:
+                self._note_win.lift()
             hwnd = self.front.winfo_id()
             # HWND_TOPMOST + SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE
             ctypes.windll.user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
@@ -1809,6 +2395,8 @@ class MousePet:
         """卡片层被点到时会冒到前面，这里把内容层重新顶回去。"""
         try:
             self.front.lift()
+            if self._note_win is not None:
+                self._note_win.lift()
         except tk.TclError:
             pass
 
@@ -1832,6 +2420,7 @@ class MousePet:
         geo = f"+{self.x}+{self.y}"
         self.root.geometry(geo)
         self.front.geometry(geo)
+        self._place_bubble()
 
     def _on_release(self, event):
         if self._drag is None:
@@ -1927,6 +2516,12 @@ class MousePet:
         self.menu.add_separator()
         self.menu.add_checkbutton(label="总在最前", variable=self.var_top, command=self._toggle_top)
         self.menu.add_checkbutton(label="迷你模式", variable=self.var_compact, command=self._toggle_compact)
+        self.menu.add_checkbutton(label="全屏时自动隐藏", variable=self.var_hide_fs,
+                                  command=self._toggle_hide_fs)
+        self.menu.add_checkbutton(label="任务完成提醒", variable=self.var_task_notify,
+                                  command=self._toggle_task_notify)
+        if self.task_notify:
+            self.menu.add_command(label="测试提醒", command=self._test_notify)
         self.menu.add_separator()
         self.menu.add_command(label="最近 7 天…", command=self.show_history)
         self.menu.add_command(label="重置今天…", command=self.reset_today)
@@ -1944,6 +2539,7 @@ class MousePet:
     def _set_animal(self, key: str) -> None:
         if key not in ANIMAL_KEYS:
             return
+        self._hide_bubble()
         self.animal = key
         self.cfg["animal"] = key
         self._skin = self._load_skin()
@@ -2038,6 +2634,13 @@ class MousePet:
 
     def _toggle_compact(self) -> None:
         self.set_compact(bool(self.var_compact.get()))
+
+    def _toggle_hide_fs(self) -> None:
+        self.hide_fullscreen = bool(self.var_hide_fs.get())
+        self.cfg["hide_fullscreen"] = self.hide_fullscreen
+        self.save_position()
+        if not self.hide_fullscreen and self._fs_hidden:
+            self._show_from_fullscreen()
 
     def _toggle_startup(self) -> None:
         want = bool(self.var_startup.get())
@@ -2249,6 +2852,8 @@ class MousePet:
             self.flush()
         except Exception:
             log.exception("failed to save on quit")
+        self._hide_bubble()
+        self._stop_notify_server()
         self.tracker.stop()
         try:
             self.root.destroy()

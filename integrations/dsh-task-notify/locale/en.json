@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "MousePet task notifications",
+    "description": "Shows a MousePet bubble when a DSH turn finishes. Turn the switch on in MousePet's right-click menu; subagent turns are skipped.",
+    "detail": "docs/DETAIL.md"
+  }
+}

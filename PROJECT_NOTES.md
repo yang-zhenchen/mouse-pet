@@ -1,6 +1,6 @@
 # MousePet 项目上下文
 
-给接手的 Agent（或未来的自己）看的速查。最后更新 2026-10-27，版本 **2.1**。
+给接手的 Agent（或未来的自己）看的速查。最后更新 2026-12-11，版本 **2.3**。
 
 ## 是什么
 
@@ -12,6 +12,7 @@ Windows 桌面宠物：统计鼠标移动距离、左右键、滚轮和键盘，
 - GitHub：https://github.com/yang-zhenchen/mouse-pet
 - Release：`v2.1`（`MousePet-v2.1-win64.zip`）
 - 网络：本机代理 `127.0.0.1:7890`；仓库里已设 `git config http.proxy`
+- DSH 插件：`integrations/dsh-task-notify/`，已装进 `desktop` 配置（profile 里是链接）；`ipcFile` 写死 `D:/dshwork/mouse-pet/data/task_notify.json`，换机器要改。
 
 ## 运行 / 打包
 
@@ -32,12 +33,15 @@ build_exe.bat                           # PyInstaller 打包到 dist\MousePet\
 - **表情**：大肥鱼 16 格 + `_blink`；ChatGPT / Claude 只有 idle / happy / cheer；`_current_expr()` 决定。
 - **反应引擎**（`_auto_expr`）：kpm≥300 `proud`、≥420 `cheer`；10 秒退格≥10 `pout`；同键 3 秒≥6 `sulk`；3 秒点击≥6 `surprised`；5 秒滚轮≥12 `orb`；Ctrl+C/V `smug`；3 秒≥6 键 `sing`；悬停 2 秒 `shy`、6 秒 `blush`；无输入 60 秒 `drowsy`、5 分钟 `sleepy`、15 分钟 `sleep`。
 - **人格**：8 个（还在热身 / 复制粘贴工程师 / 退格狂魔 / 撤销依赖症 / 深夜键盘侠 / 键盘机关枪 / 键盘马拉松 / 稳重型选手），见 `README.md`。
-- **菜单**：形象（3 个）、表情（按角色过滤）、透明度、置顶、迷你、最近 7 天、重置、开机自启、管理员重启、退出。
+- **菜单**：形象（3 个）、表情（按角色过滤）、透明度、置顶、迷你、全屏自动隐藏、任务完成提醒（+ 测试提醒）、最近 7 天、重置、开机自启、管理员重启、退出。
+- **全屏自动隐藏**（2.2）：`tick` 里每 `FS_POLL`(0.35s) 调 `is_fullscreen_app(自身 HWND)`；判定 = `SHQueryUserNotificationState` ∈ {BUSY, D3D_FULLSCREEN}，或前台窗口（取 `GA_ROOT`）用 `DwmGetWindowAttribute` 的可见边框盖满它所在的显示器，且与桌宠在**同一块屏**。`hide` = `withdraw` 两层 + 副窗口（透明度面板 / 最近 7 天），`show` = `deiconify` + 重设 topmost/alpha/geometry + `_raise`。退出全屏连确认 `FS_SHOW_POLLS`(2) 次才现身；藏起来时 `_raise()` 直接返回，否则会被 `after(100/1200)` 的 raise 提前弹出来。
+- **任务完成提醒**（2.3）：右键开关 `task_notify`，默认关。开 = 起一个 `ThreadingHTTPServer` 绑 `127.0.0.1:0`，把端口 + 临时 token 写进 `data/task_notify.json`；关 = `shutdown()` + 删文件 + 清队列，不占端口。HTTP handler 只做校验和入队，Tk 主线程在 `tick` 里 `_drain_notifications()` 取事件，切表情 3 秒 + 头顶气泡 5 秒；全屏隐藏时丢弃。`_current_expr()` 里提醒表情优先于手动固定的 pose。`notify_task.py` 是给 Codex / 脚本用的发送端；`integrations/dsh-task-notify/` 是 DSH 插件，监听 `session/event` 的 `turn/end`，过滤 subagent，读 `sessionQuery.readTitle()` 拿标题。
 
 ## 数据文件
 
 - `data/stats.json`：按天 `{px,left,right,wheel,keys,combos,hours,kpm_peak,typing_seconds,backspace}`，保留 120 天。
-- `data/config.json`：位置、透明度、`animal`、`pose`。
+- `data/config.json`：位置、透明度、`animal`、`pose`、`topmost`、`compact`、`hide_fullscreen`、`task_notify`。
+- `data/task_notify.json`：仅提醒开关打开时存在，`{version, port, token, pid}`；关闭即删。
 - `data/mousepet.log`：日志。
 - `data/` 不进 git（个人数据）。
 
@@ -52,11 +56,16 @@ build_exe.bat                           # PyInstaller 打包到 dist\MousePet\
 
 - 仅 Windows（Win32 钩子 + Tk `-transparentcolor`）。
 - UIPI：普通权限看不到管理员窗口里的输入；游戏反作弊也可能拦截。
+- 全屏判定是几何 + 系统状态，不做像素级判断；带边框的「伪全屏」播放器可能认不出来。分辨率切换瞬间可能误判一次，靠退出确认兜住。
 - exe 未签名，首次运行会弹 SmartScreen。
+- 任务提醒只自动接了 DSH；Codex / 其他工具要自己调 `notify_task.py`。桌宠全屏隐藏期间收到提醒会丢弃。
+- 提醒监听是 `127.0.0.1` 随机端口 + 临时 token，不做鉴权之外的防护；token 文件在本机 `data/` 里。
 
 ## 待办 / 想法
 
 - **E 彩蛋**：用户有自己的想法，还没定（打字时宠物反馈之类）。
+- 任务提醒可以考虑加提示音 / 免打扰时段（现在只有视觉气泡）。
+- `notify_task.py` 是通用发送端（其他脚本可选），Codex 不需要接。
 - llm-pet 的 `actions.png` 16 格还没用（走路左右、单眼眨、星星等）。
 - 走路 / 眨眼的逐帧动画（目前是静态帧切换）。
 - 人格扩充：摸鱼选手、快捷键大师等。
@@ -64,4 +73,4 @@ build_exe.bat                           # PyInstaller 打包到 dist\MousePet\
 
 ## 版本轨迹
 
-1.4 键盘 TOP10 → 1.5 键盘仪表盘 → 1.6 Q 版表情 → 1.7 16 表情菜单 → 1.8 真眨眼 + 文字描边 → 1.9 数据联动反应 → 2.0 三形象 → 2.1 表情菜单过滤。
+1.4 键盘 TOP10 → 1.5 键盘仪表盘 → 1.6 Q 版表情 → 1.7 16 表情菜单 → 1.8 真眨眼 + 文字描边 → 1.9 数据联动反应 → 2.0 三形象 → 2.1 表情菜单过滤 → 2.2 全屏自动隐藏（同屏判定 + 开关）→ 2.3 任务完成提醒（本地回环 + 气泡 + DSH 插件）。

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "桌宠任务完成提醒",
+    "description": "DSH 每轮任务结束时，让 MousePet 弹一个气泡。先在桌宠右键菜单打开「任务完成提醒」；子会话不重复提示。",
+    "detail": "docs/DETAIL.md"
+  }
+}

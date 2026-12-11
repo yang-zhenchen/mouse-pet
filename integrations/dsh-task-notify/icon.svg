@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="MousePet">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#171722" stroke="#8fe3d0" stroke-width="2"/>
+  <path d="M12 35c7-10 17-14 27-12 5 1 9 4 12 8-3 4-7 7-12 8-10 2-20-2-27-12z" fill="#8fe3d0"/>
+  <path d="M47 35l7-8v16z" fill="#8fe3d0"/>
+  <circle cx="24" cy="30" r="2.2" fill="#171722"/>
+  <path d="M34 27c3 2 4 6 3 9" fill="none" stroke="#171722" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M42 12c3 2 5 5 6 8" fill="none" stroke="#9fb6ff" stroke-width="2" stroke-linecap="round"/>
+</svg>

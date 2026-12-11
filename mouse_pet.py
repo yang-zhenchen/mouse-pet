@@ -41,6 +41,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
+import webbrowser
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
@@ -56,7 +58,7 @@ if FROZEN:  # PyInstaller 打包后，数据要放在 exe 旁边
 else:
     BASE_DIR = Path(__file__).resolve().parent
     APP_PATH = Path(__file__).resolve()
-__version__ = "2.3"
+__version__ = "2.4"
 
 
 def _assets_dir() -> Path:
@@ -92,7 +94,12 @@ STATS_FILE = DATA_DIR / "stats.json"
 CONFIG_FILE = DATA_DIR / "config.json"
 LOG_FILE = DATA_DIR / "mousepet.log"
 TASK_NOTIFY_FILE = DATA_DIR / "task_notify.json"
+SHARED_NOTIFY_FILE = Path(os.environ.get("APPDATA") or str(Path.home())) / APP_NAME / "task_notify.json"
 NOTIFY_MAX_BODY = 8 * 1024
+UPDATE_URL = "https://api.github.com/repos/yang-zhenchen/mouse-pet/releases/latest"
+UPDATE_TIMEOUT = 8.0
+UPDATE_INITIAL_MS = 8_000
+UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000
 
 logging.basicConfig(
     filename=str(LOG_FILE),
@@ -1000,6 +1007,30 @@ def _one_line(value, limit: int) -> str:
     return " ".join(str(value).split())[:limit]
 
 
+def _version_tuple(value: str):
+    """把 v2.4 / 2.4.0 这类版本转成可比较的整数元组。"""
+    text = str(value or "").strip().lstrip("vV")
+    parts = []
+    for chunk in text.split("."):
+        digits = ""
+        for ch in chunk:
+            if not ch.isdigit():
+                break
+            digits += ch
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts)
+
+
+def is_newer_version(latest: str, current: str) -> bool:
+    newer, mine = _version_tuple(latest), _version_tuple(current)
+    if not newer or not mine:
+        return False
+    width = max(len(newer), len(mine))
+    return (newer + (0,) * (width - len(newer))) > (mine + (0,) * (width - len(mine)))
+
+
 def _round_points(x1: float, y1: float, x2: float, y2: float, r: float):
     """给 Canvas 的 smooth polygon 用，近似圆角矩形。"""
     return [
@@ -1172,6 +1203,14 @@ class MousePet:
         self._note_after = None
         self._note_size = (0, 0)
         self._note_tail = "down"
+        self._note_url = ""
+
+        # 更新提醒（可选；默认不联网）
+        self.check_updates = bool(self.cfg.get("check_updates", False))
+        self._update_url = os.environ.get("MOUSEPET_UPDATE_URL", UPDATE_URL).strip() or UPDATE_URL
+        self._update_after = None
+        self._update_checking = False
+        self._update_last_notified = str(self.cfg.get("update_last_notified", "") or "")
 
         root.title(APP_NAME)
         root.overrideredirect(True)
@@ -1230,6 +1269,7 @@ class MousePet:
         self.var_compact = tk.BooleanVar(value=self.compact)
         self.var_hide_fs = tk.BooleanVar(value=self.hide_fullscreen)
         self.var_task_notify = tk.BooleanVar(value=self.task_notify)
+        self.var_check_updates = tk.BooleanVar(value=self.check_updates)
         self.var_startup = tk.BooleanVar(value=startup_enabled())
         self.var_admin_start = tk.BooleanVar(value=task_installed())
         self.var_animal = tk.StringVar(value=self.animal)
@@ -1249,12 +1289,13 @@ class MousePet:
             log.warning("task notify disabled: listener failed to start")
         elif not self.task_notify:
             # 上次异常退出可能留下了指向旧端口的文件
-            try:
-                TASK_NOTIFY_FILE.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                log.exception("failed to remove stale notify file")
+            for path in (TASK_NOTIFY_FILE, SHARED_NOTIFY_FILE):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    log.exception("failed to remove stale notify file %s", path)
         self._build_menu()
 
         for cv in (self.canvas, self.card_canvas):
@@ -1277,6 +1318,8 @@ class MousePet:
         self.root.after(100, self._raise)
         self.root.after(1200, self._raise)
         self.root.after(50, self.tick)
+        if self.check_updates:
+            self._schedule_update_check(UPDATE_INITIAL_MS)
 
     # -- 窗口/布局 --------------------------------------------------------- #
     def _initial_position(self):
@@ -2089,18 +2132,27 @@ class MousePet:
             "port": port,
             "token": self.notify_token,
         }
-        tmp = TASK_NOTIFY_FILE.with_suffix(".json.tmp")
-        try:
-            TASK_NOTIFY_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with tmp.open("w", encoding="utf-8") as fh:
-                json.dump(payload, fh, ensure_ascii=False, indent=1)
-            os.replace(tmp, TASK_NOTIFY_FILE)
-        except OSError:
-            log.exception("failed to write task notify endpoint file")
+        if not self._write_notify_endpoint(TASK_NOTIFY_FILE, payload):
             self._stop_notify_server()
             return False
+        # 给 DSH 插件一个固定的发现位置，换安装目录也能找到
+        if SHARED_NOTIFY_FILE != TASK_NOTIFY_FILE:
+            self._write_notify_endpoint(SHARED_NOTIFY_FILE, payload)
         log.info("task notify listening on 127.0.0.1:%s", port)
         return True
+
+    @staticmethod
+    def _write_notify_endpoint(path: Path, payload: dict) -> bool:
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tmp.open("w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
+            return True
+        except OSError:
+            log.exception("failed to write task notify endpoint file %s", path)
+            return False
 
     def _stop_notify_server(self) -> None:
         srv, self._notify_srv = self._notify_srv, None
@@ -2115,12 +2167,13 @@ class MousePet:
                 srv.server_close()
             except Exception:
                 log.exception("failed to close task notify listener")
-        try:
-            TASK_NOTIFY_FILE.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            log.exception("failed to remove task notify endpoint file")
+        for path in (TASK_NOTIFY_FILE, SHARED_NOTIFY_FILE):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                log.exception("failed to remove task notify endpoint file %s", path)
         while True:
             try:
                 self._notify_queue.get_nowait()
@@ -2166,12 +2219,21 @@ class MousePet:
             except queue.Empty:
                 return
             if self._closing or self._fs_hidden:
-                log.info("task notify dropped while hidden")
+                log.info("notification dropped while hidden")
                 continue
+            remember = item.get("remember")
+            if remember:
+                self._update_last_notified = str(remember)
+                self.cfg["update_last_notified"] = self._update_last_notified
+                self.save_position()
             self._show_notification(item)
 
     def _show_notification(self, item: dict) -> None:
-        self._notify_expr = "pout" if item.get("kind") == "error" else "cheer"
+        kind = item.get("kind")
+        if kind == "error":
+            self._notify_expr = "pout"
+        else:
+            self._notify_expr = "cheer"
         self._notify_expr_until = time.monotonic() + 3.0
         self._show_bubble(item)
         self._front_on_top()
@@ -2194,7 +2256,10 @@ class MousePet:
         kind = item.get("kind")
         title = item.get("title") or "任务完成"
         detail = item.get("detail") or ""
-        mark = "⚠ " if kind == "error" else "✓ "
+        url = str(item.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            url = ""
+        mark = "⚠ " if kind == "error" else ("↑ " if kind == "update" else "✓ ")
         max_text = int(300 * self.s)
         title = self._clip_note_text(self.f_note, mark + title, max_text)
         detail = self._clip_note_text(self.f_note_sub, detail, max_text) if detail else ""
@@ -2255,6 +2320,10 @@ class MousePet:
                                    fill=COL_TEXT, font=self.f_note)
             self._note_win = win
             self._note_tail = tail
+            self._note_url = url
+            if url:
+                canvas.configure(cursor="hand2")
+                canvas.bind("<Button-1>", self._open_note_url)
             self._note_size = (bw, total_h)
             self._place_bubble()
             win.lift()
@@ -2292,12 +2361,123 @@ class MousePet:
             except tk.TclError:
                 pass
             self._note_after = None
+        self._note_url = ""
         win, self._note_win = self._note_win, None
         if win is not None:
             try:
                 win.destroy()
             except tk.TclError:
                 pass
+
+    # -- 更新提醒 ---------------------------------------------------------- #
+    def _schedule_update_check(self, delay_ms: int) -> None:
+        if self._closing:
+            return
+        self._cancel_update_check()
+        self._update_after = self.root.after(delay_ms, self._check_updates_async)
+
+    def _cancel_update_check(self) -> None:
+        if self._update_after is not None:
+            try:
+                self.root.after_cancel(self._update_after)
+            except tk.TclError:
+                pass
+            self._update_after = None
+
+    def _toggle_check_updates(self) -> None:
+        self.check_updates = bool(self.var_check_updates.get())
+        self.cfg["check_updates"] = self.check_updates
+        self.save_position()
+        if self.check_updates:
+            self._schedule_update_check(500)
+            log.info("update check enabled")
+        else:
+            self._cancel_update_check()
+            log.info("update check disabled")
+
+    def _manual_check_updates(self) -> None:
+        self._check_updates_async(manual=True)
+
+    def _check_updates_async(self, manual: bool = False) -> None:
+        if self._closing:
+            return
+        if self._update_checking:
+            if not manual:
+                self._schedule_update_check(UPDATE_INTERVAL_MS)
+            return
+        self._update_checking = True
+        if manual:
+            self._cancel_update_check()
+        else:
+            self._schedule_update_check(UPDATE_INTERVAL_MS)
+        threading.Thread(
+            target=self._check_updates_worker,
+            args=(manual,),
+            name="MousePetUpdate",
+            daemon=True,
+        ).start()
+
+    def _check_updates_worker(self, manual: bool) -> None:
+        tag = ""
+        url = ""
+        error = ""
+        try:
+            request = urllib.request.Request(
+                self._update_url,
+                headers={
+                    "User-Agent": f"{APP_NAME}/{__version__}",
+                    "Accept": "application/vnd.github+json",
+                },
+            )
+            with urllib.request.urlopen(request, timeout=UPDATE_TIMEOUT) as response:
+                data = json.load(response)
+            if not isinstance(data, dict):
+                raise ValueError("bad release payload")
+            tag = str(data.get("tag_name") or "").strip()
+            url = str(data.get("html_url") or "").strip()
+            if not tag:
+                raise ValueError("release has no tag_name")
+        except Exception as exc:
+            error = _one_line(exc, 80)
+            log.info("update check failed: %s", exc)
+        finally:
+            self._update_checking = False
+
+        item = None
+        if tag:
+            log.info("update check: latest=%s current=%s", tag, __version__)
+            if is_newer_version(tag, __version__):
+                if manual or tag != self._update_last_notified:
+                    item = {
+                        "kind": "update",
+                        "title": f"有新版本 {tag}",
+                        "detail": "点这里打开下载页" if url else "右键 → 检查更新",
+                        "url": url,
+                        "remember": tag,
+                    }
+            elif manual:
+                item = {
+                    "kind": "done",
+                    "title": f"已是最新版本 {__version__}",
+                    "detail": "GitHub 上没有更新的 release",
+                }
+        elif manual:
+            item = {
+                "kind": "error",
+                "title": "检查更新失败",
+                "detail": error or "网络不可用",
+            }
+        if item is not None and (manual or self.check_updates):
+            self._notify_queue.put_nowait(item)
+
+    def _open_note_url(self, event=None) -> None:
+        url = self._note_url
+        if url:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                log.exception("failed to open release page")
+        self._hide_bubble()
 
     # -- 全屏自动隐藏 ------------------------------------------------------ #
     def _own_hwnd(self):
@@ -2522,6 +2702,9 @@ class MousePet:
                                   command=self._toggle_task_notify)
         if self.task_notify:
             self.menu.add_command(label="测试提醒", command=self._test_notify)
+        self.menu.add_checkbutton(label="有新版本时提醒", variable=self.var_check_updates,
+                                  command=self._toggle_check_updates)
+        self.menu.add_command(label="检查更新…", command=self._manual_check_updates)
         self.menu.add_separator()
         self.menu.add_command(label="最近 7 天…", command=self.show_history)
         self.menu.add_command(label="重置今天…", command=self.reset_today)
@@ -2853,6 +3036,7 @@ class MousePet:
         except Exception:
             log.exception("failed to save on quit")
         self._hide_bubble()
+        self._cancel_update_check()
         self._stop_notify_server()
         self.tracker.stop()
         try:

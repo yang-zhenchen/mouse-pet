@@ -3,13 +3,19 @@
  *
  * Listens for a completed DSH turn on a top-level session and posts a small
  * event to the MousePet loopback listener. MousePet owns the switch: when its
- * "任务完成提醒" option is off, `data/task_notify.json` is absent and this plugin
+ * "任务完成提醒" option is off, the endpoint file is absent and this plugin
  * stays silent. Subagent sessions are skipped so a delegated run does not buzz
  * the pet for every child.
+ *
+ * MousePet writes the endpoint to `%APPDATA%\MousePet\task_notify.json`, which
+ * makes the default independent of where the Python app is installed. Set
+ * `ipcFile` to override it.
  */
 import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
-const DEFAULT_IPC_FILE = 'D:/dshwork/mouse-pet/data/task_notify.json'
+const DEFAULT_IPC_FILE = process.env.MOUSEPET_IPC
+  || join(process.env.APPDATA || '', 'MousePet', 'task_notify.json')
 const REQUEST_TIMEOUT_MS = 1500
 const MAX_RECENT_TURNS = 200
 

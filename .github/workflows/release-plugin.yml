@@ -1,0 +1,71 @@
+# Publish @yangzhenchen/dsh-mousepet-notify to npm with Trusted Publishing (OIDC).
+#
+# No npm token is stored anywhere: the job exchanges a short-lived GitHub OIDC
+# token for a one-time npm credential. Configure npm once:
+#   Package:      @yangzhenchen/dsh-mousepet-notify
+#   User:         yang-zhenchen
+#   Repository:   mouse-pet
+#   Workflow:     release-plugin.yml
+#   Environment:  (leave empty)
+#   Allowed:      npm publish
+#
+# Release the plugin: bump integrations/dsh-task-notify/package.json, commit,
+# then push a matching tag:
+#   git tag -a plugin-v0.1.0 -m "0.1.0" && git push origin main --tags
+name: Release plugin
+
+on:
+  push:
+    tags:
+      - "plugin-v*"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: npm-release-mousepet-plugin
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/dsh-task-notify
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          # No registry-url: it would write an _authToken placeholder and block
+          # the OIDC exchange.
+          package-manager-cache: false
+
+      - name: Update npm
+        run: npm install -g npm@latest
+
+      - name: Check the tag matches package.json
+        run: |
+          node -e '
+            const pkg = require("./package.json");
+            const tag = process.env.GITHUB_REF_NAME.replace(/^plugin-v/, "");
+            if (pkg.version !== tag) {
+              console.error(`tag plugin-v${tag} does not match package.json version ${pkg.version}`);
+              process.exit(1);
+            }
+            if (pkg.name !== "@yangzhenchen/dsh-mousepet-notify") {
+              console.error(`unexpected package name ${pkg.name}`);
+              process.exit(1);
+            }
+          '
+
+      - name: Run tests
+        run: npm test
+
+      - name: Inspect the package contents
+        run: npm pack --dry-run
+
+      - name: Publish
+        run: npm publish --access public --provenance

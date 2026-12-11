@@ -1,5 +1,4 @@
 - insert:
     - id: mousepet-task-notify
-      name: '@local/mousepet-task-notify'
-      config:
-        ipcFile: 'D:/dshwork/mouse-pet/data/task_notify.json'
+      name: '@yangzhenchen/dsh-mousepet-notify'
+      config: {}

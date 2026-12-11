@@ -9,22 +9,28 @@ DSH 每一轮任务结束时，通过 MousePet 的本地接收端弹出一个小
 
 ## 使用前提
 
-1. MousePet 2.3 或更新版本正在运行。
+1. MousePet 2.4 或更新版本正在运行。
 2. 在桌宠右键菜单里打开 **任务完成提醒**。关闭时桌宠不会监听端口，本插件会自动静默，不报错。
 3. 在 DSH 的 **Plugins** 页面确认 `桌宠任务完成提醒` 已启用。
 
 ## 配置
 
-`ipcFile` 指向 MousePet 写出的 `task_notify.json`，默认是：
+插件默认读取：
 
 ```text
-D:/dshwork/mouse-pet/data/task_notify.json
+%APPDATA%\MousePet\task_notify.json
 ```
 
-如果 MousePet 装在别的地方，修改 `cordis.patch.yml` 里的 `ipcFile` 后重新安装或让 DSH 重新组合配置。
+MousePet 打开提醒时会同时写 `data/task_notify.json` 和这份文件，所以通常不需要配置。要强制指定路径时，在 `cordis.patch.yml` 里加：
+
+```yaml
+config:
+  ipcFile: 'D:/path/to/task_notify.json'
+```
 
 ## 限制
 
-- 只覆盖 DSH 里结束的轮次，Codex / 其他工具需要另行调用 `notify_task.py`。
+- 只覆盖 DSH 里结束的轮次，其他工具需要另行调用 `notify_task.py`。
 - 桌宠处于全屏自动隐藏状态时不弹气泡（不会打断全屏应用），该次提醒会被丢弃。
 - 提醒只走本机回环地址，接收端带临时 token；关闭开关后端口文件会被删除。
+- 这个包发布到 npm 后，DSH 才能像 dsh-balance 一样提示「可更新到 …」；本地 link 安装没有一键更新。

@@ -24,10 +24,11 @@ from pathlib import Path
 
 def _ipc_candidates() -> list[Path]:
     here = Path(__file__).resolve().parent
-    out = [here / "data" / "task_notify.json"]
+    out = []
     appdata = os.environ.get("APPDATA")
     if appdata:
         out.append(Path(appdata) / "MousePet" / "task_notify.json")
+    out.append(here / "data" / "task_notify.json")
     return out
 
 

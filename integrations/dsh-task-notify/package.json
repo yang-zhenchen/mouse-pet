@@ -1,7 +1,6 @@
 {
-  "name": "@local/mousepet-task-notify",
+  "name": "@yangzhenchen/dsh-mousepet-notify",
   "version": "0.1.0",
-  "private": true,
   "description": "Send a notification to MousePet when a DSH turn finishes.",
   "type": "module",
   "exports": {
@@ -24,5 +23,29 @@
   "engines": {
     "dsh": "^0.2.3-alpha.2"
   },
-  "license": "MIT"
+  "scripts": {
+    "test": "node test/plugin.test.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "mousepet",
+    "desktop-pet",
+    "notifications"
+  ],
+  "author": "yang-zhenchen",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yang-zhenchen/mouse-pet.git",
+    "directory": "integrations/dsh-task-notify"
+  },
+  "homepage": "https://github.com/yang-zhenchen/mouse-pet/tree/main/integrations/dsh-task-notify",
+  "bugs": {
+    "url": "https://github.com/yang-zhenchen/mouse-pet/issues"
+  }
 }

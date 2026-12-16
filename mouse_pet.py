@@ -2327,7 +2327,7 @@ class MousePet:
             self._note_size = (bw, total_h)
             self._place_bubble()
             win.lift()
-            self._note_after = self.root.after(5000, self._hide_bubble)
+            self._note_after = self.root.after(10000, self._hide_bubble)
             log.info("task notify bubble shown: %s", title)
         except tk.TclError:
             self._hide_bubble()

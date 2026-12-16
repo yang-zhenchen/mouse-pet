@@ -1,6 +1,6 @@
 {
   "name": "@yangzhenchen/dsh-mousepet-notify",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Send a notification to MousePet when a DSH turn finishes.",
   "type": "module",
   "exports": {
@@ -21,7 +21,7 @@
     }
   },
   "engines": {
-    "dsh": "^0.2.3-alpha.2"
+    "dsh": "^0.2.3-alpha.2 || ^0.3.0-rc.2"
   },
   "scripts": {
     "test": "node test/plugin.test.mjs"

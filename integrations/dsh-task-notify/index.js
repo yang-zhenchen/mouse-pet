@@ -31,7 +31,9 @@ export function apply(ctx, config = {}) {
   const dispose = ctx.on('session/event', (session, event) => {
     if (event.type !== 'turn/end') return
     const header = session.header
-    if (header.origin === 'subagent' || header.parentSession) return
+    // subagent / side / rewind are all child or auxiliary sessions. Only the
+    // main user-visible session should buzz the pet.
+    if (header.origin || header.parentSession) return
     const reason = event.data.reason
     const kind = reason.kind === 'completed'
       ? 'done'

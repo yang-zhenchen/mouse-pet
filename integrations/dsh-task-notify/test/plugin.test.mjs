@@ -85,6 +85,12 @@ try {
   fire({ id: 'sess-child2', header: { parentSession: 'sess-top' } }, 'turn/end', {
     turn: 1, reason: { kind: 'completed' },
   })
+  fire({ id: 'sess-side', header: { origin: 'side' } }, 'turn/end', {
+    turn: 1, reason: { kind: 'completed' },
+  })
+  fire({ id: 'sess-rewind', header: { origin: 'rewind' } }, 'turn/end', {
+    turn: 1, reason: { kind: 'completed' },
+  })
   await new Promise((resolve) => setTimeout(resolve, 150))
   assert.equal(requests.length, 0, 'subagent sessions must be skipped')
 

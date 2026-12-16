@@ -10,7 +10,8 @@ Windows 桌面宠物：统计鼠标移动距离、左右键、滚轮和键盘，
 
 - 本地：`D:\dshwork\mouse-pet`（DSH 工作区标题为「桌宠」）
 - GitHub：https://github.com/yang-zhenchen/mouse-pet
-- Release：`v2.1`（`MousePet-v2.1-win64.zip`）
+- Release：`v2.4`（源码 zip；当前未重新打 exe，`v2.1` 有 `MousePet-v2.1-win64.zip`）
+- 发版流程：tag `vX.Y.Z` → `.github/workflows/release-app.yml` 用 `GITHUB_TOKEN` 自动建 GitHub Release；插件 tag 单独用 `plugin-vX.Y.Z`（`release-plugin.yml` 发 npm）
 - 网络：本机代理 `127.0.0.1:7890`；仓库里已设 `git config http.proxy`
 - DSH 插件：`integrations/dsh-task-notify/`，npm 包名 `@yangzhenchen/dsh-mousepet-notify`，当前 desktop 配置里是 link 安装；默认读 `%APPDATA%\MousePet\task_notify.json`。发布 npm 后可从 registry 安装，DSH 才会提示更新。
 

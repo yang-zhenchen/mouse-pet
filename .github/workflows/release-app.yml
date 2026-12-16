@@ -1,0 +1,48 @@
+# Create a GitHub Release when an app version tag (v2.4, v2.5, ...) is pushed.
+#
+# Pushing to main does not update the "latest release" that MousePet's update
+# checker reads. Use a tag:
+#   git tag -a v2.4 -m "2.4" && git push origin main --tags
+#
+# The release is created with the automatic GITHUB_TOKEN; no PAT is needed.
+name: Release MousePet
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Check the tag matches __version__
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+
+          text = pathlib.Path("mouse_pet.py").read_text(encoding="utf-8")
+          match = re.search(r'^__version__ = "([^"]+)"', text, re.M)
+          version = match.group(1) if match else ""
+          tag = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          if version != tag:
+              print(f"tag v{tag} does not match __version__ {version}")
+              sys.exit(1)
+          PY
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "MousePet ${GITHUB_REF_NAME#v}" \
+            --generate-notes

@@ -58,7 +58,7 @@ if FROZEN:  # PyInstaller 打包后，数据要放在 exe 旁边
 else:
     BASE_DIR = Path(__file__).resolve().parent
     APP_PATH = Path(__file__).resolve()
-__version__ = "2.4"
+__version__ = "2.5"
 
 
 def _assets_dir() -> Path:
@@ -2266,7 +2266,8 @@ class MousePet:
         text_w = self.f_note.measure(title)
         if detail:
             text_w = max(text_w, self.f_note_sub.measure(detail))
-        bw = max(int(148 * self.s), min(int(340 * self.s), text_w + int(28 * self.s)))
+        close_area = int(20 * self.s)
+        bw = max(int(160 * self.s), min(int(360 * self.s), text_w + int(28 * self.s) + close_area))
         body_h = int((58 if detail else 42) * self.s)
         radius = max(6, int(12 * self.s))
         tail_w = max(12, int(16 * self.s))
@@ -2318,16 +2319,21 @@ class MousePet:
             else:
                 canvas.create_text(cx, ty, text=title,
                                    fill=COL_TEXT, font=self.f_note)
+            canvas.create_text(
+                bw - int(14 * self.s), body_top + int(12 * self.s),
+                text="×", fill="#9aa3c7", font=self.f_note,
+                tags="note_close",
+            )
+            canvas.tag_bind("note_close", "<Button-1>", self._close_note)
+            canvas.configure(cursor="hand2")
+            canvas.bind("<Button-1>", self._on_note_click)
             self._note_win = win
             self._note_tail = tail
             self._note_url = url
-            if url:
-                canvas.configure(cursor="hand2")
-                canvas.bind("<Button-1>", self._open_note_url)
             self._note_size = (bw, total_h)
             self._place_bubble()
             win.lift()
-            self._note_after = self.root.after(10000, self._hide_bubble)
+            self._note_after = self.root.after(60000, self._hide_bubble)
             log.info("task notify bubble shown: %s", title)
         except tk.TclError:
             self._hide_bubble()
@@ -2368,6 +2374,16 @@ class MousePet:
                 win.destroy()
             except tk.TclError:
                 pass
+
+    def _on_note_click(self, event=None) -> None:
+        if self._note_url:
+            self._open_note_url()
+        else:
+            self._hide_bubble()
+
+    def _close_note(self, event=None):
+        self._hide_bubble()
+        return "break"
 
     # -- 更新提醒 ---------------------------------------------------------- #
     def _schedule_update_check(self, delay_ms: int) -> None:

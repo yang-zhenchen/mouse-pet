@@ -1,6 +1,6 @@
 # MousePet 项目上下文
 
-给接手的 Agent（或未来的自己）看的速查。最后更新 2026-12-11，版本 **2.4**。
+给接手的 Agent（或未来的自己）看的速查。最后更新 2026-12-16，版本 **2.5**。
 
 ## 是什么
 
@@ -10,7 +10,7 @@ Windows 桌面宠物：统计鼠标移动距离、左右键、滚轮和键盘，
 
 - 本地：`D:\dshwork\mouse-pet`（DSH 工作区标题为「桌宠」）
 - GitHub：https://github.com/yang-zhenchen/mouse-pet
-- Release：`v2.4`（源码 zip；当前未重新打 exe，`v2.1` 有 `MousePet-v2.1-win64.zip`）
+- Release：`v2.5`（源码 zip；当前未重新打 exe，`v2.1` 有 `MousePet-v2.1-win64.zip`）
 - 发版流程：tag `vX.Y.Z` → `.github/workflows/release-app.yml` 用 `GITHUB_TOKEN` 自动建 GitHub Release；插件 tag 单独用 `plugin-vX.Y.Z`（`release-plugin.yml` 发 npm）
 - 网络：本机代理 `127.0.0.1:7890`；仓库里已设 `git config http.proxy`
 - DSH 插件：`integrations/dsh-task-notify/`，npm 包名 `@yangzhenchen/dsh-mousepet-notify`，当前 desktop 配置里是 link 安装；默认读 `%APPDATA%\MousePet\task_notify.json`。发布 npm 后可从 registry 安装，DSH 才会提示更新。
@@ -38,7 +38,7 @@ build_exe.bat                           # PyInstaller 打包到 dist\MousePet\
 - **全屏自动隐藏**（2.2）：`tick` 里每 `FS_POLL`(0.35s) 调 `is_fullscreen_app(自身 HWND)`；判定 = `SHQueryUserNotificationState` ∈ {BUSY, D3D_FULLSCREEN}，或前台窗口（取 `GA_ROOT`）用 `DwmGetWindowAttribute` 的可见边框盖满它所在的显示器，且与桌宠在**同一块屏**。`hide` = `withdraw` 两层 + 副窗口（透明度面板 / 最近 7 天），`show` = `deiconify` + 重设 topmost/alpha/geometry + `_raise`。退出全屏连确认 `FS_SHOW_POLLS`(2) 次才现身；藏起来时 `_raise()` 直接返回，否则会被 `after(100/1200)` 的 raise 提前弹出来。
 - **任务完成提醒**（2.3）：右键开关 `task_notify`，默认关。开 = 起一个 `ThreadingHTTPServer` 绑 `127.0.0.1:0`，把端口 + 临时 token 同时写进 `data/task_notify.json` 和 `%APPDATA%\MousePet\task_notify.json`；关 = `shutdown()` + 删两个文件 + 清队列，不占端口。HTTP handler 只做校验和入队，Tk 主线程在 `tick` 里 `_drain_notifications()` 取事件，切表情 3 秒 + 头顶气泡 10 秒；全屏隐藏时丢弃。`_current_expr()` 里提醒表情优先于手动固定的 pose。`notify_task.py` 是通用发送端；`integrations/dsh-task-notify/` 是 DSH 插件，监听 `session/event` 的 `turn/end`，过滤子/侧/回溯会话，读 `sessionQuery.readTitle()` 拿标题。
 - **更新提醒**（2.4）：右键开关 `check_updates`，默认关。开 = 启动 8 秒后 + 每 6 小时起后台线程 GET GitHub `releases/latest`（`MOUSEPET_UPDATE_URL` 可覆盖，测试用）；比较 `tag_name` 和 `__version__`，新的就入同一个通知队列，弹「↑ 有新版本 vX」气泡；气泡带 `url` 时 canvas 绑定 `<Button-1>`，点开浏览器。`update_last_notified` 记住已提醒版本，自动检查不重复；手动「检查更新…」会强制显示结果（最新 / 更新 / 失败）。全屏隐藏时同样丢弃，不弹。
-- **气泡**：`_show_bubble` 白描边 + 指向桌宠的三角尾巴（`_note_tail` 决定朝上/朝下），尺寸按 `self.s` 缩放；`kind` 决定前缀（✓ / ⚠ / ↑）和表情；`url` 可点击。
+- **气泡**：`_show_bubble` 白描边 + 指向桌宠的三角尾巴（`_note_tail` 决定朝上/朝下），尺寸按 `self.s` 缩放；`kind` 决定前缀（✓ / ⚠ / ↑）和表情；`url` 可点击。停留 60 秒；右上角 × 绑定 `_close_note`，点正文走 `_on_note_click`（更新气泡开链接、其余关闭）。
 
 ## 数据文件
 
@@ -79,4 +79,4 @@ build_exe.bat                           # PyInstaller 打包到 dist\MousePet\
 
 ## 版本轨迹
 
-1.4 键盘 TOP10 → 1.5 键盘仪表盘 → 1.6 Q 版表情 → 1.7 16 表情菜单 → 1.8 真眨眼 + 文字描边 → 1.9 数据联动反应 → 2.0 三形象 → 2.1 表情菜单过滤 → 2.2 全屏自动隐藏（同屏判定 + 开关）→ 2.3 任务完成提醒（本地回环 + 气泡 + DSH 插件）→ 2.4 更新提醒（GitHub release + 可点击气泡）。
+1.4 键盘 TOP10 → 1.5 键盘仪表盘 → 1.6 Q 版表情 → 1.7 16 表情菜单 → 1.8 真眨眼 + 文字描边 → 1.9 数据联动反应 → 2.0 三形象 → 2.1 表情菜单过滤 → 2.2 全屏自动隐藏（同屏判定 + 开关）→ 2.3 任务完成提醒（本地回环 + 气泡 + DSH 插件）→ 2.4 更新提醒（GitHub release + 可点击气泡）→ 2.5 气泡停留 1 分钟 + 手动关闭。

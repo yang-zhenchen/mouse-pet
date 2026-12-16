@@ -200,7 +200,7 @@ dist\MousePet\
 
 桌宠把监听端口和临时 token 同时写到 `data/task_notify.json` 和 `%APPDATA%\MousePet\task_notify.json`；插件默认读后者，所以换安装目录也不用改路径。要强制指定路径时，在 `cordis.patch.yml` 里加 `config.ipcFile`。不需要时在 Plugins 页面停用这个插件即可。
 
-> 自动更新：DSH 的「可更新到 …」只对 npm 安装的包生效。插件的 npm 包名是 `@yangzhenchen/dsh-mousepet-notify`，仓库里带 `release-plugin.yml`；等 npm 上发布后，从 npm 安装即可像 dsh-balance 一样一键更新。当前本机仍是本地 link，所以暂时没有版本更新提示。
+> 自动更新：DSH 的「可更新到 …」只对 npm 安装的包生效。插件的 npm 包名是 `@yangzhenchen/dsh-mousepet-notify`，当前已发布 **0.1.1**（兼容 DSH 0.2.3 和 0.3），本机已从 npm 安装；以后发新版本会显示更新提示。发布流程见仓库的 `release-plugin.yml`，新版本用 `plugin-vX.Y.Z` tag 触发。
 
 ### 其他脚本（可选）
 

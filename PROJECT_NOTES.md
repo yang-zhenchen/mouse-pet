@@ -13,7 +13,7 @@ Windows 桌面宠物：统计鼠标移动距离、左右键、滚轮和键盘，
 - Release：`v2.5`（源码 zip；当前未重新打 exe，`v2.1` 有 `MousePet-v2.1-win64.zip`）
 - 发版流程：tag `vX.Y.Z` → `.github/workflows/release-app.yml` 用 `GITHUB_TOKEN` 自动建 GitHub Release；插件 tag 单独用 `plugin-vX.Y.Z`（`release-plugin.yml` 发 npm）
 - 网络：本机代理 `127.0.0.1:7890`；仓库里已设 `git config http.proxy`
-- DSH 插件：`integrations/dsh-task-notify/`，npm 包名 `@yangzhenchen/dsh-mousepet-notify`，当前 desktop 配置里是 link 安装；默认读 `%APPDATA%\MousePet\task_notify.json`。发布 npm 后可从 registry 安装，DSH 才会提示更新。
+- DSH 插件：`integrations/dsh-task-notify/`，npm 包名 `@yangzhenchen/dsh-mousepet-notify`，当前 desktop 配置已从 npm 安装 0.1.1（兼容 DSH 0.3）；默认读 `%APPDATA%\MousePet\task_notify.json`。
 
 ## 运行 / 打包
 
@@ -63,7 +63,7 @@ build_exe.bat                           # PyInstaller 打包到 dist\MousePet\
 - exe 未签名，首次运行会弹 SmartScreen。
 - 任务提醒只自动接了 DSH；其他工具要自己调 `notify_task.py`。桌宠全屏隐藏期间收到提醒会丢弃。
 - 更新提醒只查 GitHub release，不自动下载；访问不了 GitHub 时检查会失败，不影响其他功能。默认关闭，避免桌宠默认联网。
-- DSH 插件当前是本地 link，没有一键更新；npm 发布后从 registry 安装才有。发布 workflow 在 `.github/workflows/release-plugin.yml`，需要 npm 上给新包配 Trusted Publisher。
+- DSH 插件已从 npm 安装 0.1.1，支持 DSH 0.3；`release-plugin.yml` 需要 npm 包配好 Trusted Publisher，之后 `plugin-vX.Y.Z` tag 才能自动发版。
 - 提醒监听是 `127.0.0.1` 随机端口 + 临时 token，不做鉴权之外的防护；token 文件在本机 `data/` 和 `%APPDATA%\MousePet\` 里。
 
 ## 待办 / 想法
